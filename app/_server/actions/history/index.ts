@@ -2,12 +2,14 @@
 
 import path from "path";
 import fs from "fs/promises";
-import { NOTES_FOLDER } from "@/app/_consts/notes";
+import { NOTES_FOLDER, UNCATEGORIZED } from "@/app/_consts/notes";
 import { getCurrentUser } from "@/app/_server/actions/users";
 import { reachableFile } from "@/app/_server/actions/share/queries";
 import { ItemTypes, PermissionTypes } from "@/app/_types/enums";
 import { USERS_FILE } from "@/app/_consts/files";
 import { readJsonFile } from "@/app/_server/actions/file";
+import { isOwnFolderName } from "@/app/_utils/path-utils";
+import { getTranslations } from "next-intl/server";
 import {
   dropLegacyLock,
   ensureRepo,
@@ -79,8 +81,8 @@ export const getHistory = async (
       return { success: false, error: "Note not found" };
     }
 
-    const filePath = path.join(
-      note.category || "Uncategorized",
+    const filePath = path.posix.join(
+      note.category || UNCATEGORIZED,
       `${note.id}.md`
     );
 
@@ -172,13 +174,13 @@ export const getVersion = async (
       "ls-tree",
       "-r",
       "--name-only",
+      "-z",
       commitHash,
     ]);
 
     const mdFiles = filesInCommit
-      .trim()
-      .split("\n")
-      .filter((f) => f.endsWith(".md") && f.length > 0);
+      .split("\0")
+      .filter((f) => f.endsWith(".md"));
 
     for (const file of mdFiles) {
       try {
@@ -188,8 +190,8 @@ export const getVersion = async (
           content = fileContent;
           break;
         }
-      } catch {
-        continue;
+      } catch (error) {
+        console.warn(`Could not read ${file} at ${commitHash}:`, error);
       }
     }
 
@@ -198,8 +200,8 @@ export const getVersion = async (
       const note = await getNoteById(noteUuid, username);
 
       if (note) {
-        const currentPath = path.join(
-          note.category || "Uncategorized",
+        const currentPath = path.posix.join(
+          note.category || UNCATEGORIZED,
           `${note.id}.md`
         );
 
@@ -307,30 +309,42 @@ export const deleteAllRepos = async (): Promise<HistoryResult<void>> => {
     const users = await readJsonFile(USERS_FILE);
     const dataDir = path.join(process.cwd(), "data", NOTES_FOLDER);
 
+    const stranded = users
+      .map((user: { username: string }) => user.username)
+      .filter((username: string) => !isOwnFolderName(dataDir, username));
+
+    if (stranded.length > 0) {
+      console.error(`Refusing to delete note history, these users have no folder of their own: ${stranded.join(", ")}`);
+      const t = await getTranslations("errors");
+      return { success: false, error: t("historyStranded", { users: stranded.join(", ") }) };
+    }
+
+    const stuck: string[] = [];
+
     for (const user of users) {
       const userDir = path.join(dataDir, user.username);
-      const userGitDir = path.join(userDir, ".git");
       const userLockFile = historyLockPath(user.username);
-      const userGitignore = path.join(userDir, ".gitignore");
 
       try {
-        await fs.rm(userGitDir, { recursive: true, force: true });
-      } catch { }
-
-      await dropLegacyLock(userDir);
-
-      try {
+        await fs.rm(path.join(userDir, ".git"), { recursive: true, force: true });
+        await dropLegacyLock(userDir);
         await fs.rm(`${userLockFile}.lock`, { recursive: true, force: true });
         await fs.rm(userLockFile, { force: true });
-      } catch { }
+        await fs.rm(path.join(userDir, ".gitignore"), { force: true });
+      } catch (error) {
+        console.error(`Could not delete note history for ${user.username}:`, error);
+        stuck.push(user.username);
+      }
+    }
 
-      try {
-        await fs.unlink(userGitignore);
-      } catch { }
+    if (stuck.length > 0) {
+      const t = await getTranslations("errors");
+      return { success: false, error: t("historyStuck", { users: stuck.join(", ") }) };
     }
 
     return { success: true };
   } catch (error) {
+    console.error("Failed to delete note history:", error);
     return { success: false, error: String(error) };
   }
 };

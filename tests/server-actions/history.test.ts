@@ -13,6 +13,11 @@ const mockGitInstance = {
     log: vi.fn(),
 };
 
+vi.mock("next-intl/server", () => ({
+    getTranslations: async () => (key: string, values?: Record<string, string>) =>
+        values?.users ? `${key}:${values.users}` : key,
+}));
+
 vi.mock("@/app/_server/actions/users", () => ({
     getCurrentUser: (...args: any[]) => mockGetCurrentUser(...args),
 }));
@@ -48,7 +53,7 @@ vi.mock("@/app/_utils/yaml-metadata-utils", () => ({
     extractYamlMetadata: (...args: any[]) => mockExtractYamlMetadata(...args),
 }));
 
-import { getHistory, getVersion } from "@/app/_server/actions/history";
+import { deleteAllRepos, getHistory, getVersion } from "@/app/_server/actions/history";
 
 describe("History Actions", () => {
     beforeEach(() => {
@@ -258,7 +263,7 @@ describe("History Actions", () => {
             });
 
             mockGitInstance.raw.mockResolvedValue(
-                "Category/note-id.md\nArchive/moved-note.md"
+                "Category/note-id.md\0Archive/moved-note.md\0"
             );
 
             mockGitInstance.show.mockImplementation(async (args: string[]) =>
@@ -287,6 +292,46 @@ describe("History Actions", () => {
 
             expect(result.success).toBe(true);
             expect(result.data?.content).toBe("The right note");
+        });
+
+        it("should find notes in folders with non-ASCII names", async () => {
+            mockGitInstance.raw.mockResolvedValue(
+                "test/test_note.md\0тест/test_note1.md\0"
+            );
+
+            mockGitInstance.show.mockImplementation(async (args: string[]) =>
+                args[0] === "abc1234:тест/test_note1.md"
+                    ? "---\nuuid: test-uuid\n---\n\nCyrillic folder note"
+                    : "---\nuuid: other-uuid\n---\n\nOther note"
+            );
+
+            mockExtractYamlMetadata.mockImplementation((content: string) =>
+                content.includes("uuid: test-uuid")
+                    ? {
+                        metadata: { uuid: "test-uuid" },
+                        contentWithoutMetadata: "Cyrillic folder note",
+                    }
+                    : {
+                        metadata: { uuid: "other-uuid" },
+                        contentWithoutMetadata: "Other note",
+                    }
+            );
+
+            const result = await getVersion(
+                "test-uuid",
+                "testuser",
+                "abc1234"
+            );
+
+            expect(mockGitInstance.raw).toHaveBeenCalledWith([
+                "ls-tree",
+                "-r",
+                "--name-only",
+                "-z",
+                "abc1234",
+            ]);
+            expect(result.success).toBe(true);
+            expect(result.data?.content).toBe("Cyrillic folder note");
         });
 
         it("should fall back to a uuid-less file at the current path", async () => {
@@ -354,6 +399,61 @@ describe("History Actions", () => {
 
             expect(result.success).toBe(false);
             expect(result.error).toBe("Permission denied");
+        });
+    });
+
+    describe("deleteAllRepos", () => {
+        const usersOnDisk = (usernames: string[]) =>
+            mockFs.readFile.mockResolvedValue(
+                JSON.stringify(usernames.map((username) => ({ username }))),
+            );
+
+        beforeEach(() => {
+            mockGetCurrentUser.mockResolvedValue({ username: "owner", isSuperAdmin: true });
+            mockFs.rm.mockResolvedValue(undefined);
+        });
+
+        it("deletes the history of every user", async () => {
+            usersOnDisk(["owner", "member"]);
+
+            const result = await deleteAllRepos();
+
+            expect(result.success).toBe(true);
+            const removed = mockFs.rm.mock.calls.map(([target]) => String(target));
+            expect(removed).toContain(`${process.cwd()}/data/notes/member/.git`);
+        });
+
+        it("reaches a legacy name that still sits inside the notes folder", async () => {
+            usersOnDisk([".legacy"]);
+
+            const result = await deleteAllRepos();
+
+            expect(result.success).toBe(true);
+            const removed = mockFs.rm.mock.calls.map(([target]) => String(target));
+            expect(removed).toContain(`${process.cwd()}/data/notes/.legacy/.git`);
+        });
+
+        it("keeps going past a user whose history will not delete, then says so", async () => {
+            usersOnDisk(["owner", "member"]);
+            mockFs.rm.mockImplementation(async (target: string) => {
+                if (String(target).includes("/owner/.git")) throw new Error("EACCES");
+            });
+
+            const result = await deleteAllRepos();
+
+            expect(result.error).toBe("historyStuck:owner");
+            const removed = mockFs.rm.mock.calls.map(([target]) => String(target));
+            expect(removed).toContain(`${process.cwd()}/data/notes/member/.git`);
+        });
+
+        it("deletes nothing when a name has no folder of its own", async () => {
+            usersOnDisk(["owner", "../users"]);
+
+            const result = await deleteAllRepos();
+
+            expect(result.success).toBe(false);
+            expect(result.error).toBe("historyStranded:../users");
+            expect(mockFs.rm).not.toHaveBeenCalled();
         });
     });
 });

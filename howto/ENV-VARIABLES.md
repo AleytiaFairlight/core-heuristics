@@ -24,12 +24,15 @@ OIDC_ADMIN_GROUPS=admins
 
 ### Optional
 
+On and off switches take `yes`, `true` or `1` to turn on, and `no`, `false`, `0` or leaving it out to turn off.
+
 - `PUID=1000` Optional. The user ID the container runs as. Defaults to `1000`. On NAS systems like Unraid you'll want it to match the user that owns your mounted folders, or jotty can't write to them. `id -u` on Linux prints yours. If you use the `user:` directive in docker-compose.yml, that takes precedence and the container runs as that user.
 - `PGID=1000` Optional. The group ID the container runs as. Defaults to `1000`. Match it to the group that owns your mounted folders. `id -g` on Linux prints yours. If you use the `user:` directive in docker-compose.yml, that takes precedence and the container runs as that group.
 - `UMASK=002` Optional. The file creation mask. Defaults to `002`. It sets the default permissions on new files and folders. The usual values are `002` (group can write) or `022` (only the owner can write).
 - `HTTPS=true` Optional. Turns on HTTPS mode, which marks session cookies as secure.
 - `APP_URL=https://your-jotty-domain.com` Forces the base URL of your jotty·page instance. Required for SSO, optional otherwise. If logging in breaks behind a reverse proxy, try setting it, since jotty then logs you in against this exact URL.
-- `INTERNAL_API_URL=http://localhost:3000` Optional. The URL jotty uses for API calls to itself inside the container. Defaults to `http://localhost:3000`. You only need it if session validation fails behind a reverse proxy.
+- `INTERNAL_API_URL=http://localhost:3000` Optional. The URL jotty uses for API calls to itself inside the container. You only need it if session validation fails behind a reverse proxy.
+- `__NEXT_PRIVATE_ORIGIN=http://127.0.0.1:3000` Optional. The address jotty calls itself on when an action ends in a redirect, like changing a folder's share permissions. jotty sets it to plain HTTP on its own port when it starts, so redirects work behind an HTTPS reverse proxy. Only set it if jotty can't reach itself on that address.
 - `JOTTY_NODE=node1` Optional. A unique name for this instance when several share one `data/` directory. Letters, numbers, `-` and `_` only. Setting it turns on live editing across instances and gives this instance its own index, `data/.relations_node1.db`. See [Running more than one instance](./DOCKER.md#running-more-than-one-instance).
 - `SERVE_PUBLIC_IMAGES=yes` Optional. Lets anyone open uploaded images by their direct URL, without logging in.
 - `SERVE_PUBLIC_FILES=yes` Optional. Same, for uploaded files.

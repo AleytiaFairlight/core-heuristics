@@ -2,6 +2,7 @@
 @import "./codeblock/prism-dark-theme.css";
 @import "./codeblock/themed-code-block.css";
 @import "./themes/colors.css";
+@import "./theme-studio.css";
 
 @tailwind base;
 @tailwind components;
@@ -690,7 +691,8 @@ span[data-tag]:hover {
   transform: rotate(-2deg);
 }
 
-.prose kbd {
+.prose kbd,
+.jotty-kbd {
   @apply rounded-jotty;
   font-family: "Google Sans Code Variable", monospace;
   font-size: 0.78em;
@@ -842,6 +844,7 @@ p > code::after,
   border: 1px solid rgb(var(--border));
 }
 
+.prose .jotty-x-scroll > table,
 .prose .tableWrapper > table {
   width: 100%;
 }

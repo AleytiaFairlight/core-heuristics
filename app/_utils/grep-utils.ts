@@ -200,20 +200,21 @@ export const grepFindFileByUuid = async (
 ): Promise<GrepFileResult | null> =>
   (await _fromIndex(dir, uuid)) ||
   (await _fromListing(dir, uuid)) ||
-  (await _keeperOf(uuid, await grepFindFilesByField(dir, "uuid", uuid))) ||
+  (await _keeperOf(uuid, await grepFindFilesByField(dir, "uuid", uuid, true))) ||
   (await _findUnstamped(dir, uuid));
 
 export const grepFindFilesByField = async (
   dir: string,
   field: string,
   value: string,
+  anyCase = false,
 ): Promise<GrepFileResult[]> => {
   const line = _fieldLine(field, value);
   if (!line) return [];
 
   try {
     const stdout = await boxedShell(
-      'grep -rlxF --include="*.md" -e "$1" -e "$3" -- "$2" 2>/dev/null || true',
+      `grep -rlx${anyCase ? "i" : ""}F --include="*.md" -e "$1" -e "$3" -- "$2" 2>/dev/null || true`,
       [line, dir, `${line}${CR}`],
     );
 
@@ -510,43 +511,45 @@ const _bodyMatch = async (filePath: string, text: string): Promise<string> => {
   }
 };
 
+const _hitsOf = (stdout: string, text: string, dir?: string): Promise<GrepSearchResult[]> =>
+  Promise.all(
+    stdout
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map(async (filePath) => ({
+        filePath,
+        id: path.basename(filePath, ".md"),
+        category: dir ? path.relative(dir, path.dirname(filePath)).split(path.sep).join("/") : "",
+        matchLine: await _bodyMatch(filePath, text),
+      })),
+  );
+
+const _grepOut = async (args: string[], label: string): Promise<string> => {
+  try {
+    return (await execFileAsync("grep", args)).stdout;
+  } catch (error) {
+    if (_isNoMatch(error)) return "";
+    console.error(`${label} failed:`, error);
+    return (error as { stdout?: string }).stdout ?? "";
+  }
+};
+
 export const grepSearchContent = async (
   dir: string,
   text: string,
   skipDirs: string[] = [TEMPLATES_DIR_NAME],
 ): Promise<GrepSearchResult[]> => {
-  try {
-    const { stdout } = await execFileAsync("grep", [
-      "-rliF",
-      "--include=*.md",
-      ...skipDirs.map((name) => `--exclude-dir=${name}`),
-      "--",
-      text,
-      dir,
-    ]);
+  const stdout = await _grepOut(
+    ["-rliF", "--include=*.md", ...skipDirs.map((name) => `--exclude-dir=${name}`), "--", text, dir],
+    "grepSearchContent",
+  );
+  return _hitsOf(stdout, text, dir);
+};
 
-    const files = stdout.trim().split("\n").filter(Boolean);
-
-    const results = await Promise.all(
-      files.map(async (filePath) => {
-        const relativePath = path.relative(dir, filePath);
-        const parts = relativePath.split(path.sep);
-        const filename = parts.pop() || "";
-        const id = path.basename(filename, ".md");
-        const category = parts.join("/");
-
-        const matchLine = await _bodyMatch(filePath, text);
-        return { filePath, id, category, matchLine };
-      }),
-    );
-
-    return results;
-  } catch (error) {
-    if (!_isNoMatch(error)) {
-      console.error("grepSearchContent failed:", error);
-    }
-    return [];
-  }
+export const grepSearchFiles = async (files: string[], text: string): Promise<GrepSearchResult[]> => {
+  if (!files.length) return [];
+  return _hitsOf(await _grepOut(["-liF", "--", text, ...files], "grepSearchFiles"), text);
 };
 
 const FENCE = "```";
