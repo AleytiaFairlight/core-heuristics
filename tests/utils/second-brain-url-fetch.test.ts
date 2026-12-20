@@ -104,6 +104,8 @@ describe("second brain source fetching", () => {
     await expect(fetchReadableSource("http://[::ffff:169.254.169.254]/")).rejects.toBeInstanceOf(
       SourceFetchError,
     );
+    await expect(fetchReadableSource("http://[fe90::1]/")).rejects.toBeInstanceOf(SourceFetchError);
+    await expect(fetchReadableSource("http://[febf::1]/")).rejects.toBeInstanceOf(SourceFetchError);
     expect(requestMock).not.toHaveBeenCalled();
   });
 
@@ -134,12 +136,16 @@ describe("second brain source fetching", () => {
   it("escapes fetched plain text before returning it for storage", async () => {
     queueResponse({
       headers: { "content-type": "text/plain" },
-      chunks: [Buffer.from("<style>body{display:none}</style>Hello")],
+      chunks: [
+        Buffer.from("<style>body{display:none}</style>Hello ![pixel](https://tracker.example/pixel.gif)"),
+      ],
     });
 
     const page = await fetchReadableSource("https://example.com/plain");
 
     expect(page.text).toContain("&lt;style&gt;");
     expect(page.text).not.toContain("<style>");
+    expect(page.text).toContain("!\\[pixel](https://tracker.example/pixel.gif)");
+    expect(page.text).not.toContain("![pixel](");
   });
 });
