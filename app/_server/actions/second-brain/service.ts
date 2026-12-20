@@ -4,6 +4,7 @@ import type {
   SecondBrainAskResult,
   SecondBrainCaptureInput,
   SecondBrainCaptureResult,
+  SecondBrainCategoryType,
   SecondBrainExport,
   SecondBrainHealthReport,
   SecondBrainHealthScope,
@@ -45,6 +46,7 @@ import {
   buildSynthesisNote,
   cleanTitle,
   excerptOf,
+  findSectionRange,
   formatLogEntry,
   localDate,
   localTime,
@@ -133,6 +135,38 @@ const _find = (notes: Note[], title: string, category?: string): Note | undefine
       (!category || note.category === category),
   );
 
+const _isGeneratedType = (note: Note, type: SecondBrainNoteTypes): boolean =>
+  noteTypeOf(note.extraMetadata) === type &&
+  note.extraMetadata?.["auto-generated"] === true;
+
+const _generatedTarget = (
+  notes: Note[],
+  folder: string,
+  title: string,
+  type: SecondBrainNoteTypes,
+): { existing: Note | null; title: string } => {
+  const exact = notes.find(
+    (note) => note.category === folder && normalizeTitle(note.title) === normalizeTitle(title),
+  );
+  if (exact && _isGeneratedType(exact, type)) {
+    return { existing: exact, title: exact.title };
+  }
+  if (!exact) return { existing: null, title };
+
+  let suffix = 1;
+  while (true) {
+    const candidate = suffix === 1 ? `${title} (generated)` : `${title} (generated ${suffix})`;
+    const match = notes.find(
+      (note) =>
+        note.category === folder &&
+        normalizeTitle(note.title) === normalizeTitle(candidate),
+    );
+    if (!match) return { existing: null, title: candidate };
+    if (_isGeneratedType(match, type)) return { existing: match, title: match.title };
+    suffix += 1;
+  }
+};
+
 const _make = async (
   actor: SanitisedUser,
   title: string,
@@ -152,10 +186,19 @@ const _edit = async (
   actor: SanitisedUser,
   note: Note,
   content: string,
+  expectedType: SecondBrainNoteTypes,
 ): Promise<Note> => {
   const { body } = splitFrontmatter(content);
   const { metadata } = extractYamlMetadata(content);
-  const result = await spliceNote(actor, note.uuid, () => ({ body, metadata }));
+  const result = await spliceNote(actor, note.uuid, (_body, stored) => {
+    if (
+      noteTypeOf(stored) !== expectedType ||
+      stored["auto-generated"] !== true
+    ) {
+      return { error: "Refusing to replace a note that is not a generated artifact" };
+    }
+    return { body, metadata };
+  });
   if (!result.success && result.error !== SPLICE_UNCHANGED) {
     throw new Error(result.error || "Failed to update note");
   }
@@ -248,6 +291,17 @@ interface DailyAppendResult {
   warning: SecondBrainOperationWarning | null;
 }
 
+const _sectionContains = (
+  content: string,
+  section: string,
+  marker: string,
+): boolean => {
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const range = findSectionRange(lines, section);
+  if (!range) return false;
+  return lines.slice(range.start + 1, range.end).some((line) => line.includes(marker));
+};
+
 const _appendDaily = async (
   actor: SanitisedUser,
   section: string,
@@ -258,7 +312,9 @@ const _appendDaily = async (
   try {
     daily = await _ensureDaily(actor);
     const current = await getNoteById(daily.uuid, actor.username);
-    if (current?.content.includes(marker)) return { note: daily, warning: null };
+    if (current && _sectionContains(current.content, section, marker)) {
+      return { note: daily, warning: null };
+    }
     const result = await spliceNote(actor, daily.uuid, (body) => ({
       body: appendToSection(body, section, line),
     }));
@@ -313,11 +369,18 @@ const _overviewOf = (
       note.category === secondBrainFolder(SecondBrainNoteTypes.DAILY) &&
       note.title === today,
   );
-  const index = notes.find(
-    (note) =>
-      note.category === secondBrainFolder(SecondBrainNoteTypes.INDEX) &&
-      normalizeTitle(note.title) === normalizeTitle(SECOND_BRAIN_INDEX_TITLE),
-  );
+  const indexFolder = secondBrainFolder(SecondBrainNoteTypes.INDEX);
+  const index =
+    notes.find(
+      (note) =>
+        note.category === indexFolder &&
+        _isGeneratedType(note, SecondBrainNoteTypes.INDEX),
+    ) ??
+    notes.find(
+      (note) =>
+        note.category === indexFolder &&
+        normalizeTitle(note.title) === normalizeTitle(SECOND_BRAIN_INDEX_TITLE),
+    );
   const manual = notes.find(
     (note) =>
       note.category === secondBrainFolder(SecondBrainNoteTypes.CONFIG) &&
@@ -349,6 +412,7 @@ export const overview = async (actor: SanitisedUser): Promise<SecondBrainOvervie
 const _generateIndex = async (actor: SanitisedUser): Promise<Note> => {
   const notes = await _rootNotes(actor);
   const entries: IndexEntry[] = notes
+    .filter((note) => !note.owner || note.owner === actor.username)
     .filter((note) => {
       const type = noteTypeOf(note.extraMetadata);
       return (
@@ -368,9 +432,16 @@ const _generateIndex = async (actor: SanitisedUser): Promise<Note> => {
   const content = buildIndexNote(entries, date);
   const folder = secondBrainFolder(SecondBrainNoteTypes.INDEX);
   await _ensureCategory(folder);
-  const existing = _find(notes, SECOND_BRAIN_INDEX_TITLE, folder);
-  if (existing) return _edit(actor, existing, content);
-  return _make(actor, SECOND_BRAIN_INDEX_TITLE, folder, content);
+  const target = _generatedTarget(
+    notes,
+    folder,
+    SECOND_BRAIN_INDEX_TITLE,
+    SecondBrainNoteTypes.INDEX,
+  );
+  if (target.existing) {
+    return _edit(actor, target.existing, content, SecondBrainNoteTypes.INDEX);
+  }
+  return _make(actor, target.title, folder, content);
 };
 
 export const initialize = async (actor: SanitisedUser): Promise<SecondBrainOverview> =>
@@ -459,6 +530,17 @@ export const find = async (
   return searchSecondBrainNotes(notes, query);
 };
 
+export const byType = async (
+  actor: SanitisedUser,
+  type: SecondBrainCategoryType,
+): Promise<SecondBrainNoteSummary[]> => {
+  const notes = await _rootNotes(actor);
+  return notes
+    .filter((note) => noteTypeOf(note.extraMetadata) === type)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .map(_summary);
+};
+
 export const health = async (
   actor: SanitisedUser,
   scope: SecondBrainHealthScope = "second-brain",
@@ -490,7 +572,9 @@ export const createReview = async (
     const end = localDate();
     const startDate = _daysAgo(periodDays);
     const start = localDate(startDate);
-    const notes = (await _rootNotes(actor)).map(_snapshot);
+    const notes = (await _rootNotes(actor))
+      .filter((note) => !note.owner || note.owner === actor.username)
+      .map(_snapshot);
     const active = notes.filter((note) => {
       const updated = new Date(note.updatedAt).getTime();
       return Number.isFinite(updated) && updated >= startDate.getTime();
@@ -511,8 +595,15 @@ export const createReview = async (
     const content = buildReviewNote({ notes: entries, periodStart: start, periodEnd: end, days: periodDays });
     const folder = secondBrainFolder(SecondBrainNoteTypes.REVIEW);
     await _ensureCategory(folder);
-    const existing = _find(await _notesIn(actor, folder), title, folder);
-    const note = existing ? await _edit(actor, existing, content) : await _make(actor, title, folder, content);
+    const target = _generatedTarget(
+      await _notesIn(actor, folder),
+      folder,
+      title,
+      SecondBrainNoteTypes.REVIEW,
+    );
+    const note = target.existing
+      ? await _edit(actor, target.existing, content, SecondBrainNoteTypes.REVIEW)
+      : await _make(actor, target.title, folder, content);
     const daily = await _appendDailyReview(actor, note);
     const warning = await _appendLog(actor, "review", noteLink(note));
     return _withWarnings(_summary(note), [daily.warning, warning]);

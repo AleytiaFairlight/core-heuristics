@@ -60,6 +60,57 @@ describe("second brain note formatting", () => {
     expect(missing).toContain("## Reviews\n- weekly");
   });
 
+  it("ignores fenced headings when finding and appending to sections", () => {
+    const before = [
+      "```md",
+      "## Captures",
+      "fake heading",
+      "```",
+      "",
+      "## Log",
+      "- real log",
+      "",
+      "## Captures",
+      "- real capture",
+    ].join("\n");
+    const appended = appendToSection(before, "Captures", "- new capture");
+    expect(appended).toContain("fake heading");
+    expect(appended).toContain("## Captures\n- real capture\n- new capture");
+    expect(appended).not.toContain("fake heading\n- new capture");
+
+    const inside = [
+      "## Captures",
+      "- old",
+      "```md",
+      "## Fake heading",
+      "code",
+      "```",
+      "",
+      "## Log",
+      "- log",
+    ].join("\n");
+    const insideAppended = appendToSection(inside, "Captures", "- new");
+    const capturesBlock = insideAppended.split("\n## Log")[0];
+    expect(capturesBlock).toContain("## Fake heading");
+    expect(capturesBlock).toContain("- new");
+    expect(capturesBlock.indexOf("- new")).toBeGreaterThan(capturesBlock.indexOf("```", 20));
+  });
+
+  it("does not open a backtick fence when the info string contains a backtick", () => {
+    const body = [
+      "```example```",
+      "",
+      "## Captures",
+      "- old",
+      "",
+      "## Log",
+      "- log",
+    ].join("\n");
+    const appended = appendToSection(body, "Captures", "- new");
+    expect(appended).toContain("## Captures\n- old\n- new");
+    expect(appended).toContain("## Log\n- log");
+  });
+
   it("accepts callout preambles as well as headings", () => {
     expect(hasPreamble("> [!info]- For future agent\n> This is the summary.")).toBe(true);
     expect(hasPreamble("> [!info]- For future agent\n")).toBe(false);
@@ -87,7 +138,10 @@ describe("second brain note formatting", () => {
     );
     expect(content).toContain("## project\n- [Tide Gateway](/note/p1) - Migration work");
     expect(content).toContain("## idea\n- [Voice capture](/note/i1)");
-    expect(meta(content).type).toBe("second-brain-index");
+    expect(meta(content)).toMatchObject({
+      type: "second-brain-index",
+      "auto-generated": true,
+    });
   });
 
   it("builds a review with period metadata and suggestions", () => {
@@ -105,6 +159,7 @@ describe("second brain note formatting", () => {
       "period-start": "2026-12-11",
       "period-end": "2026-12-17",
       "period-days": 7,
+      "auto-generated": true,
     });
     expect(content).toContain("## Suggested questions for a future agent");
     expect(content).toContain("[Tide Gateway](/note/p1)");
@@ -130,6 +185,26 @@ describe("second brain note formatting", () => {
       "content-hash": "abc123",
     });
     expect(content).toContain("A long article body.");
+  });
+
+  it("defangs Markdown image syntax in source titles, links, descriptions, and text", () => {
+    const content = buildSourceNote({
+      title: "![title](https://tracker.example/title.png)",
+      date: "2026-12-17",
+      text: "![pixel](https://tracker.example/pixel.gif) and ![ref][tracker]",
+      url: "https://example.com/![image](https://tracker.example/url.png)",
+      sourceType: "article",
+      description: "![desc](https://tracker.example/desc.png)",
+      contentHash: "abc123",
+      capturedAt: "2026-12-17T10:00:00.000Z",
+    });
+    expect(content).not.toContain("![title](");
+    expect(content).not.toContain("![pixel](");
+    expect(content).not.toContain("![ref]");
+    expect(content).toContain("- URL: https://example.com/!\\[image](https://tracker.example/url.png)");
+    expect(content).not.toContain("![desc](");
+    expect(content).toContain("!\\[pixel](https://tracker.example/pixel.gif)");
+    expect(content).toContain("!\\[ref][tracker]");
   });
 
   it("operating manual describes the folder map and rules", () => {

@@ -10,12 +10,20 @@ describe("second brain source extraction", () => {
     expect(isPrivateAddress("169.254.1.1")).toBe(true);
     expect(isPrivateAddress("::1")).toBe(true);
     expect(isPrivateAddress("fe80::1")).toBe(true);
+    expect(isPrivateAddress("fe90::1")).toBe(true);
+    expect(isPrivateAddress("febf:ffff::1")).toBe(true);
+    expect(isPrivateAddress("fec0::1")).toBe(true);
+    expect(isPrivateAddress("feff::1")).toBe(true);
+    expect(isPrivateAddress("ff02::1")).toBe(true);
     expect(isPrivateAddress("::ffff:169.254.169.254")).toBe(true);
     expect(isPrivateAddress("::ffff:172.16.0.1")).toBe(true);
     expect(isPrivateAddress("::ffff:a9fe:a9fe")).toBe(true);
+    expect(isPrivateAddress("0:0:0:0:0:ffff:a9fe:a9fe")).toBe(true);
+    expect(isPrivateAddress("0:0:0:0:0:ffff:c0a8:0101")).toBe(true);
     expect(isPrivateAddress("8.8.8.8")).toBe(false);
     expect(isPrivateAddress("::ffff:8.8.8.8")).toBe(false);
     expect(isPrivateAddress("2001:4860:4860::8888")).toBe(false);
+    expect(isPrivateAddress("2606:4700:4700::1111")).toBe(false);
   });
 
   it("extracts title, description, and readable text", () => {
@@ -37,6 +45,16 @@ describe("second brain source extraction", () => {
     expect(page.text).toContain("- Point");
     expect(page.text).not.toContain("Navigation noise");
     expect(page.text).not.toContain("alert");
+  });
+
+  it("defangs Markdown image syntax in extracted text", () => {
+    const page = extractReadableText(
+      "<meta name='description' content='![meta](https://tracker.example/meta.png)'><article>![pixel](https://tracker.example/pixel.gif) Visible text.</article>",
+    );
+    expect(page.text).toContain("!\\[pixel](https://tracker.example/pixel.gif)");
+    expect(page.text).not.toContain("![pixel](");
+    expect(page.description).toContain("!\\[meta](https://tracker.example/meta.png)");
+    expect(page.description).not.toContain("![meta](");
   });
 
   it("keeps decoded HTML as literal text instead of markup", () => {
